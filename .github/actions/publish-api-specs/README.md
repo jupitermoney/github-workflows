@@ -36,6 +36,7 @@ steps:
       package-name: "@jupitermoney/my-service-api-specs"
       spec-dir: ${{ runner.temp }}/api-specs
       dry-run: ${{ github.event_name == 'pull_request' }}
+      token: ${{ secrets.CI_GITHUB_TOKEN || github.token }}
 ```
 
 | Input | Meaning |
@@ -44,7 +45,7 @@ steps:
 | `spec-dir` | Folder that holds only `.yaml`, `.yml` or `.json` spec files. Anything else fails the step. |
 | `default-branch` | Defaults to the repository's default branch. |
 | `dry-run` | `true` builds the package and prints the version without publishing. |
-| `token` | Defaults to the workflow token, which needs `packages: write`. |
+| `token` | A token that can read and write the package. Defaults to the workflow token, which needs `packages: write`. Pass `secrets.CI_GITHUB_TOKEN || github.token` to use the shared CI token first. |
 
 Outputs: `result` (`published`, `skipped` or `dry-run`), `version`, `tag`.
 
