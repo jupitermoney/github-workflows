@@ -1,0 +1,57 @@
+# publish-api-specs
+
+Publishes a folder of OpenAPI spec files as a versioned private npm package on GitHub Packages. The calling workflow produces the spec files; this action only decides the version and publishes.
+
+## Version rules
+
+| Build | Version | npm tag |
+| --- | --- | --- |
+| Default branch | Next real version: `1.0.0`, `1.0.1`, ... | `latest` |
+| Any other branch | `<next real version>-<branch>-<first 8 of commit>`, for example `1.0.5-feat-autopay-4b0db80a` | `branch` |
+
+- The version depends on the branch, not on which workflow ran. A manual run on the default branch gives a real version.
+- On the default branch nothing is published when the latest real version already holds the same files.
+- The same branch commit is never published twice.
+- Each package has its own counter.
+
+## What is in a package
+
+The spec files as given, plus `manifest.json` (repository, branch, commit, files and a hash of the files) and a README.
+
+## Usage
+
+```yaml
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-api-specs-${{ github.ref }}
+  cancel-in-progress: false
+
+steps:
+  # ... produce the spec files into "$RUNNER_TEMP/api-specs" ...
+  - uses: jupitermoney/github-workflows/.github/actions/publish-api-specs@main
+    with:
+      package-name: "@jupitermoney/my-service-api-specs"
+      spec-dir: ${{ runner.temp }}/api-specs
+      dry-run: ${{ github.event_name == 'pull_request' }}
+```
+
+| Input | Meaning |
+| --- | --- |
+| `package-name` | Package name. Must be in the scope of the repository owner. |
+| `spec-dir` | Folder that holds only `.yaml`, `.yml` or `.json` spec files. Anything else fails the step. |
+| `default-branch` | Defaults to the repository's default branch. |
+| `dry-run` | `true` builds the package and prints the version without publishing. |
+| `token` | Defaults to the workflow token, which needs `packages: write`. |
+
+Outputs: `result` (`published`, `skipped` or `dry-run`), `version`, `tag`.
+
+Keep the concurrency group, so two runs on one branch cannot take the same version number.
+
+## Tests
+
+```bash
+node --test .github/actions/publish-api-specs/publish.test.mjs
+```

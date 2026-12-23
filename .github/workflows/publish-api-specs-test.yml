@@ -1,0 +1,23 @@
+name: publish-api-specs action tests
+
+on:
+  pull_request:
+    paths:
+      - ".github/actions/publish-api-specs/**"
+      - ".github/workflows/publish-api-specs-test.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/actions/publish-api-specs/**"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: jm-imported-code/checkout@v4
+      - name: Run tests
+        run: node --test .github/actions/publish-api-specs/publish.test.mjs

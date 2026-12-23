@@ -10,6 +10,7 @@ This folder contains shared composite GitHub Actions used by the reusable workfl
 | `generate-metadata` | Runs `./gradlew generateServiceMetadata` and extracts workflow outputs from `build/metadata/service-metadata.json` |
 | `ecr-build-push` | Builds one Jib module, computes image tags, runs Trivy, and pushes to ECR |
 | `setup-services` | Starts optional local dependencies like `postgres`, `mysql`, and `minio` |
+| `publish-api-specs` | Publishes a folder of OpenAPI spec files as a versioned private npm package. Called directly by service repositories; see its README |
 
 ## How These Actions Are Used
 
