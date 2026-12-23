@@ -128,6 +128,37 @@ test('the same branch commit is not published twice', () => {
   assert.equal(decision.publish, false);
 });
 
+test('a specific commit gets a commit version, even in a run started from the default branch', () => {
+  const decision = decideVersion({ versions: ['1.0.2'], branch: 'master', defaultBranch: 'master', commit: '608463f1aaaa', hash: 'a', specificCommit: true });
+  assert.deepEqual(decision, { publish: true, version: '1.0.3-commit-608463f1', tag: 'branch' });
+});
+
+test('a specific commit with real version set gets the next real version under latest', () => {
+  const decision = decideVersion({ versions: ['1.0.2'], branch: 'master', defaultBranch: 'master', commit: '608463f1aaaa', hash: 'b', latestHash: 'a', specificCommit: true, realVersion: true });
+  assert.deepEqual(decision, { publish: true, version: '1.0.3', tag: 'latest' });
+});
+
+test('a manual real version for a hotfix commit: published once, manifest names the commit and no branch', () => {
+  const fake = fakeNpm({ '1.0.2': 'other' });
+  const hotfix = { COMMIT: '608463f1aaaabbbbccccddddeeeeffff00001111', SPECIFIC_COMMIT: 'true', REAL_VERSION: 'true' };
+  const runEnv = env(specDir(), hotfix);
+  const first = run(runEnv, { ...quiet, npm: fake.npm });
+  assert.equal(first.version, '1.0.3');
+  assert.equal(first.tag, 'latest');
+  const publish = fake.calls.find(call => call.args[0] === 'publish');
+  const manifest = JSON.parse(fs.readFileSync(path.join(publish.cwd, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.commit, hotfix.COMMIT);
+  assert.equal(manifest.branch, null);
+  const second = run({ ...runEnv, RUNNER_TEMP: tmp() }, { ...quiet, npm: fake.npm });
+  assert.equal(second.result, 'skipped');
+  assert.deepEqual(Object.keys(fake.registry), ['1.0.2', '1.0.3']);
+});
+
+test('a real version is refused from another branch, and a specific commit must be a full id', () => {
+  assert.throws(() => run(env(specDir(), { BRANCH: 'feat/x', REAL_VERSION: 'true' }), { ...quiet, npm: fakeNpm().npm }), /only be published by a run started from master/);
+  assert.throws(() => run(env(specDir(), { COMMIT: '608463f1', SPECIFIC_COMMIT: 'true' }), { ...quiet, npm: fakeNpm().npm }), /not a full commit id/);
+});
+
 test('only spec files are accepted', () => {
   assert.deepEqual(listSpecFiles(specDir({ 'b.yaml': 'x', 'a.json': '{}' })), ['a.json', 'b.yaml']);
   assert.throws(() => listSpecFiles(specDir({ 'notes.txt': 'x' })), /not a spec file/);

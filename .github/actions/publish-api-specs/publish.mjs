@@ -70,19 +70,21 @@ export function branchSlug(branch) {
 
 /**
  * Decides what to publish.
- * Default branch: the next real version under "latest", or nothing if the latest real version holds the same files.
- * Any other branch: "<next real version>-<branch>-<commit>" under "branch", or nothing if that version exists.
+ * Real version (the next x.y.z under "latest", or nothing if the latest real version holds the same files):
+ * a default-branch build of its own latest commit, or any build with realVersion set.
+ * Otherwise a branch version under "branch", or nothing if that version exists:
+ * "<next real version>-<branch>-<commit>", or "<next real version>-commit-<commit>" for a specific commit.
  */
-export function decideVersion({ versions, branch, defaultBranch, commit, hash, latestHash }) {
+export function decideVersion({ versions, branch, defaultBranch, commit, hash, latestHash, realVersion = false, specificCommit = false }) {
   const next = nextRealVersion(versions);
-  if (branch === defaultBranch) {
+  if (realVersion || (branch === defaultBranch && !specificCommit)) {
     const latest = realVersions(versions).pop();
     if (latest && latestHash === hash) {
       return { publish: false, version: latest, tag: 'latest', reason: `${latest} already holds these spec files` };
     }
     return { publish: true, version: next, tag: 'latest' };
   }
-  const version = `${next}-${branchSlug(branch)}-${commit.slice(0, 8)}`;
+  const version = `${next}-${specificCommit ? 'commit' : branchSlug(branch)}-${commit.slice(0, 8)}`;
   if (versions.includes(version)) {
     return { publish: false, version, tag: 'branch', reason: `${version} is already published` };
   }
@@ -147,6 +149,17 @@ export function run(env, { log = console.log, npm: injectedNpm } = {}) {
   const owner = env.REPOSITORY.split('/')[0];
   if (!name.startsWith(`@${owner}/`)) throw new Error(`${name} must be in the @${owner} scope`);
   const dryRun = env.DRY_RUN === 'true';
+  const specificCommit = env.SPECIFIC_COMMIT === 'true';
+  const realVersion = env.REAL_VERSION === 'true';
+  const onDefaultBranch = env.BRANCH === env.DEFAULT_BRANCH;
+  if (specificCommit && !/^[0-9a-f]{40}$/.test(env.COMMIT)) {
+    throw new Error(`"${env.COMMIT}" is not a full commit id (40 characters)`);
+  }
+  // Real versions are counted per run group of the default branch; a run from another branch could take the same number.
+  if (realVersion && !onDefaultBranch) {
+    throw new Error(`A real version can only be published by a run started from ${env.DEFAULT_BRANCH}, not from ${env.BRANCH}`);
+  }
+  const real = realVersion || (onDefaultBranch && !specificCommit);
 
   const workDir = fs.mkdtempSync(path.join(env.RUNNER_TEMP || os.tmpdir(), 'api-specs-'));
   const userConfig = path.join(workDir, '.npmrc');
@@ -157,9 +170,8 @@ export function run(env, { log = console.log, npm: injectedNpm } = {}) {
   const files = listSpecFiles(env.SPEC_DIR);
   const hash = hashSpecFiles(env.SPEC_DIR, files);
   const versions = publishedVersions(npm, name);
-  const onDefaultBranch = env.BRANCH === env.DEFAULT_BRANCH;
   const latest = realVersions(versions).pop();
-  const latestHash = onDefaultBranch && latest ? publishedHash(npm, name, latest, workDir) : undefined;
+  const latestHash = real && latest ? publishedHash(npm, name, latest, workDir) : undefined;
   const decision = decideVersion({
     versions,
     branch: env.BRANCH,
@@ -167,6 +179,8 @@ export function run(env, { log = console.log, npm: injectedNpm } = {}) {
     commit: env.COMMIT,
     hash,
     latestHash,
+    realVersion,
+    specificCommit,
   });
 
   let result = 'skipped';
@@ -179,7 +193,8 @@ export function run(env, { log = console.log, npm: injectedNpm } = {}) {
       name,
       version: decision.version,
       repository: env.REPOSITORY,
-      branch: env.BRANCH,
+      // A specific commit is not tied to the branch the run was started from.
+      branch: specificCommit ? null : env.BRANCH,
       commit: env.COMMIT,
       hash,
     });

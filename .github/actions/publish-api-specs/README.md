@@ -7,6 +7,8 @@ Publishes a folder of OpenAPI spec files as a versioned private npm package on G
 | Build | Version | npm tag |
 | --- | --- | --- |
 | Default branch | Next real version: `1.0.0`, `1.0.1`, ... `1.0.99`, `1.1.0`, ... `1.9.99`, `2.0.0` | `latest` |
+| Specific commit (`commit` input) | `<next real version>-commit-<first 8 of commit>`, for example `1.0.5-commit-608463f1` | `branch` |
+| `real-version: true` | Next real version, whatever was built. For a hotfix commit that must get a real number. | `latest` |
 | Any other branch | `<next real version>-<branch>-<first 8 of commit>`, for example `1.0.5-feat-autopay-4b0db80a` | `branch` |
 
 - Real versions start at `1.0.0`. The last number runs 0 to 99, then the middle number goes up by one; the middle number runs 0 to 9, then the first number goes up by one.
@@ -14,10 +16,11 @@ Publishes a folder of OpenAPI spec files as a versioned private npm package on G
 - On the default branch nothing is published when the latest real version already holds the same files.
 - The same branch commit is never published twice.
 - Each package has its own counter.
+- `real-version: true` only works in a run started from the default branch, so all real versions share one concurrency group and cannot take the same number. Use it from a manual run only.
 
 ## What is in a package
 
-The spec files as given, plus `manifest.json` (repository, branch, commit, files and a hash of the files) and a README.
+The spec files as given, plus `manifest.json` (repository, branch, commit, files and a hash of the files; branch is `null` for a specific commit) and a README.
 
 ## Usage
 
@@ -45,6 +48,8 @@ steps:
 | `package-name` | Package name. Must be in the scope of the repository owner. |
 | `spec-dir` | Folder that holds only `.yaml`, `.yml` or `.json` spec files. Anything else fails the step. |
 | `default-branch` | Defaults to the repository's default branch. |
+| `commit` | Full id of the commit the spec files were built from, when the workflow checked out something other than the run's own commit. Recorded in `manifest.json`. |
+| `real-version` | `true` publishes the next real version whatever was built. |
 | `dry-run` | `true` builds the package and prints the version without publishing. |
 | `token` | A token that can read and write the package. Defaults to the workflow token, which needs `packages: write`. Pass `secrets.CI_GITHUB_TOKEN || github.token` to use the shared CI token first. |
 

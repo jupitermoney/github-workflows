@@ -11,6 +11,12 @@ inputs:
   default-branch:
     description: Branch whose builds get real versions (1.0.0, 1.0.1, ...). Every other branch gets a branch version.
     default: ${{ github.event.repository.default_branch }}
+  commit:
+    description: Full id of the commit the spec files were built from, when it is not the latest commit of the run's branch. Such a build gets "<next real version>-commit-<commit>" unless real-version is true.
+    default: ""
+  real-version:
+    description: "true publishes the next real version whatever was built. Only works in a run started from the default branch."
+    default: "false"
   dry-run:
     description: Work out the version and build the package, but publish nothing
     default: "false"
@@ -42,6 +48,8 @@ runs:
         DRY_RUN: ${{ inputs.dry-run }}
         NODE_AUTH_TOKEN: ${{ inputs.token }}
         BRANCH: ${{ github.head_ref || github.ref_name }}
-        COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
+        SPECIFIC_COMMIT: ${{ inputs.commit != '' }}
+        REAL_VERSION: ${{ inputs.real-version }}
         REPOSITORY: ${{ github.repository }}
       run: node "$GITHUB_ACTION_PATH/publish.mjs"
