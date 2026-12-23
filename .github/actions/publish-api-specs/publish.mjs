@@ -46,11 +46,11 @@ export function realVersions(versions) {
 }
 
 const MAX_PATCH = 99;
-const MAX_MINOR = 9;
+const MAX_MINOR = 99;
 
 /**
  * 1.0.0 for a new package, otherwise one step after the highest real version.
- * The last number runs 0 to 99 and the middle number 0 to 9: 1.0.99 -> 1.1.0, 1.9.99 -> 2.0.0.
+ * The last and the middle number each run 0 to 99: 1.0.99 -> 1.1.0, 1.99.99 -> 2.0.0.
  */
 export function nextRealVersion(versions) {
   const latest = realVersions(versions).pop();
@@ -91,8 +91,20 @@ export function decideVersion({ versions, branch, defaultBranch, commit, hash, l
   return { publish: true, version, tag: 'branch' };
 }
 
+export const HOTFIX = 'hotfix';
+
+/**
+ * Where a build comes from, recorded in manifest.json:
+ * "hotfix" (a real version for one specific commit), "default-branch", "commit" or "branch".
+ */
+export function buildSource({ real, realVersion, specificCommit }) {
+  if (realVersion && specificCommit) return HOTFIX;
+  if (real) return 'default-branch';
+  return specificCommit ? 'commit' : 'branch';
+}
+
 /** Writes the package folder: the spec files, package.json, manifest.json and a README. */
-export function buildPackage({ outDir, specDir, files, name, version, repository, branch, commit, hash }) {
+export function buildPackage({ outDir, specDir, files, name, version, repository, branch, commit, hash, source }) {
   fs.mkdirSync(outDir, { recursive: true });
   for (const file of files) fs.copyFileSync(path.join(specDir, file), path.join(outDir, file));
   const packageJson = {
@@ -103,12 +115,14 @@ export function buildPackage({ outDir, specDir, files, name, version, repository
     publishConfig: { registry: REGISTRY },
     files: [...files, 'manifest.json'],
   };
-  const manifest = { name, version, repository, branch, commit, hash, files };
+  const manifest = { name, version, repository, source, branch, commit, hash, files };
   fs.writeFileSync(path.join(outDir, 'package.json'), `${JSON.stringify(packageJson, null, 2)}\n`);
   fs.writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   fs.writeFileSync(
     path.join(outDir, 'README.md'),
-    `# ${name}\n\nOpenAPI spec files from ${repository}, commit ${commit} on branch ${branch}.\n\nFiles: ${files.join(', ')}\n`,
+    `# ${name}\n\nOpenAPI spec files from ${repository}, commit ${commit}${branch ? ` on branch ${branch}` : ''}.\n${
+      source === HOTFIX ? '\n**Hotfix build:** published as a real version from one specific commit, not from the default branch.\n' : ''
+    }\nFiles: ${files.join(', ')}\n`,
   );
 }
 
@@ -160,6 +174,7 @@ export function run(env, { log = console.log, npm: injectedNpm } = {}) {
     throw new Error(`A real version can only be published by a run started from ${env.DEFAULT_BRANCH}, not from ${env.BRANCH}`);
   }
   const real = realVersion || (onDefaultBranch && !specificCommit);
+  const source = buildSource({ real, realVersion, specificCommit });
 
   const workDir = fs.mkdtempSync(path.join(env.RUNNER_TEMP || os.tmpdir(), 'api-specs-'));
   const userConfig = path.join(workDir, '.npmrc');
@@ -197,26 +212,30 @@ export function run(env, { log = console.log, npm: injectedNpm } = {}) {
       branch: specificCommit ? null : env.BRANCH,
       commit: env.COMMIT,
       hash,
+      source,
     });
     npm(['publish', '--tag', decision.tag, ...(dryRun ? ['--dry-run'] : [])], { cwd: outDir });
+    // A hotfix also moves the "hotfix" tag, so the package page and `npm view` show which version it is.
+    if (source === HOTFIX && !dryRun) npm(['dist-tag', 'add', `${name}@${decision.version}`, HOTFIX]);
     result = dryRun ? 'dry-run' : 'published';
   }
 
+  const tags = source === HOTFIX ? `tags ${decision.tag} and ${HOTFIX}, hotfix build` : `tag ${decision.tag}`;
   const line =
     result === 'published'
-      ? `Published ${name}@${decision.version} (tag ${decision.tag})`
+      ? `Published ${name}@${decision.version} (${tags})`
       : result === 'dry-run'
-        ? `Dry run: would publish ${name}@${decision.version} (tag ${decision.tag})`
+        ? `Dry run: would publish ${name}@${decision.version} (${tags})`
         : `Nothing published: ${decision.reason}`;
   log(line);
   log(`Files: ${files.join(', ')}`);
   if (env.GITHUB_OUTPUT) {
-    fs.appendFileSync(env.GITHUB_OUTPUT, `result=${result}\nversion=${decision.version}\ntag=${decision.tag}\n`);
+    fs.appendFileSync(env.GITHUB_OUTPUT, `result=${result}\nversion=${decision.version}\ntag=${decision.tag}\nsource=${source}\n`);
   }
   if (env.GITHUB_STEP_SUMMARY) {
     fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `### API specs package\n\n${line}\n\nFiles: ${files.join(', ')}\n`);
   }
-  return { result, ...decision, files, hash };
+  return { result, ...decision, source, files, hash };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

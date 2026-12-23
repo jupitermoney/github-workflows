@@ -6,21 +6,31 @@ Publishes a folder of OpenAPI spec files as a versioned private npm package on G
 
 | Build | Version | npm tag |
 | --- | --- | --- |
-| Default branch | Next real version: `1.0.0`, `1.0.1`, ... `1.0.99`, `1.1.0`, ... `1.9.99`, `2.0.0` | `latest` |
+| Default branch | Next real version: `1.0.0`, `1.0.1`, ... `1.0.99`, `1.1.0`, ... `1.99.99`, `2.0.0` | `latest` |
 | Specific commit (`commit` input) | `<next real version>-commit-<first 8 of commit>`, for example `1.0.5-commit-608463f1` | `branch` |
-| `real-version: true` | Next real version, whatever was built. For a hotfix commit that must get a real number. | `latest` |
+| `real-version: true` | Next real version, whatever was built. For a hotfix commit that must get a real number. | `latest`, and `hotfix` when `commit` is also given |
 | Any other branch | `<next real version>-<branch>-<first 8 of commit>`, for example `1.0.5-feat-autopay-4b0db80a` | `branch` |
 
-- Real versions start at `1.0.0`. The last number runs 0 to 99, then the middle number goes up by one; the middle number runs 0 to 9, then the first number goes up by one.
+- Real versions start at `1.0.0`. The last number runs 0 to 99, then the middle number goes up by one; the middle number also runs 0 to 99, then the first number goes up by one. That is 10,000 real versions per first number.
 - The version depends on the branch, not on which workflow ran. A manual run on the default branch gives a real version.
 - On the default branch nothing is published when the latest real version already holds the same files.
 - The same branch commit is never published twice.
 - Each package has its own counter.
 - `real-version: true` only works in a run started from the default branch, so all real versions share one concurrency group and cannot take the same number. Use it from a manual run only.
 
+## How to tell a hotfix version
+
+A real version published for one specific commit (`commit` plus `real-version: true`) is a hotfix build. It is marked in three places:
+
+- `manifest.json` has `"source": "hotfix"` (other builds have `default-branch`, `branch` or `commit`), with `branch: null` and the commit.
+- The npm tag `hotfix` points to the newest hotfix version: `npm view <package> dist-tags`.
+- The package README and the job summary say "hotfix build".
+
+The version number itself stays a plain `x.y.z`; a suffix would make it a pre-release, not a real version.
+
 ## What is in a package
 
-The spec files as given, plus `manifest.json` (repository, branch, commit, files and a hash of the files; branch is `null` for a specific commit) and a README.
+The spec files as given, plus `manifest.json` (repository, source, branch, commit, files and a hash of the files; branch is `null` for a specific commit) and a README.
 
 ## Usage
 
@@ -53,7 +63,7 @@ steps:
 | `dry-run` | `true` builds the package and prints the version without publishing. |
 | `token` | A token that can read and write the package. Defaults to the workflow token, which needs `packages: write`. Pass `secrets.CI_GITHUB_TOKEN || github.token` to use the shared CI token first. |
 
-Outputs: `result` (`published`, `skipped` or `dry-run`), `version`, `tag`.
+Outputs: `result` (`published`, `skipped` or `dry-run`), `version`, `tag`, `source` (`default-branch`, `branch`, `commit` or `hotfix`).
 
 Keep the concurrency group, so two runs on one branch cannot take the same version number.
 

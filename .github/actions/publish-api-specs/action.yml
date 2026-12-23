@@ -34,6 +34,9 @@ outputs:
   tag:
     description: The npm tag used (latest or branch)
     value: ${{ steps.publish.outputs.tag }}
+  source:
+    description: Where the build comes from (default-branch, branch, commit or hotfix)
+    value: ${{ steps.publish.outputs.source }}
 
 runs:
   using: composite

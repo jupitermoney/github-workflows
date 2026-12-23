@@ -11,6 +11,7 @@ import {
   hashSpecFiles,
   listSpecFiles,
   nextRealVersion,
+  buildSource,
   publishedVersions,
   realVersions,
   run,
@@ -52,6 +53,7 @@ function fakeNpm(registry = {}) {
       registry[packageJson.version] = JSON.parse(fs.readFileSync(path.join(options.cwd, 'manifest.json'), 'utf8')).hash;
       return '';
     }
+    if (args[0] === 'dist-tag') return '';
     throw new Error(`unexpected npm ${args[0]}`);
   };
   return { npm, calls, registry };
@@ -80,13 +82,15 @@ test('the first version is 1.0.0 and later ones raise the last number', () => {
   assert.equal(nextRealVersion(['1.4.2', '2.0.0']), '2.0.1');
 });
 
-test('the last number rolls over after 99 and the middle number after 9', () => {
+test('the last and the middle number each roll over after 99', () => {
   assert.equal(nextRealVersion(['1.0.98']), '1.0.99');
   assert.equal(nextRealVersion(['1.0.99']), '1.1.0');
   assert.equal(nextRealVersion(['1.1.0']), '1.1.1');
-  assert.equal(nextRealVersion(['1.8.99']), '1.9.0');
-  assert.equal(nextRealVersion(['1.9.98']), '1.9.99');
-  assert.equal(nextRealVersion(['1.9.99']), '2.0.0');
+  assert.equal(nextRealVersion(['1.9.99']), '1.10.0');
+  assert.equal(nextRealVersion(['1.98.99']), '1.99.0');
+  assert.equal(nextRealVersion(['1.99.98']), '1.99.99');
+  assert.equal(nextRealVersion(['1.99.99']), '2.0.0');
+  assert.equal(nextRealVersion(['1.9.99', '1.10.0']), '1.10.1');
   assert.equal(nextRealVersion(['1.0.99', '1.0.100-feat-x-4b0db80a']), '1.1.0');
 });
 
@@ -149,6 +153,13 @@ test('a manual real version for a hotfix commit: published once, manifest names 
   const manifest = JSON.parse(fs.readFileSync(path.join(publish.cwd, 'manifest.json'), 'utf8'));
   assert.equal(manifest.commit, hotfix.COMMIT);
   assert.equal(manifest.branch, null);
+  assert.equal(manifest.source, 'hotfix');
+  assert.equal(first.source, 'hotfix');
+  assert.match(fs.readFileSync(path.join(publish.cwd, 'README.md'), 'utf8'), /Hotfix build/);
+  assert.deepEqual(
+    fake.calls.filter(call => call.args[0] === 'dist-tag').map(call => call.args),
+    [['dist-tag', 'add', '@jupitermoney/sms-api-specs@1.0.3', 'hotfix']],
+  );
   const second = run({ ...runEnv, RUNNER_TEMP: tmp() }, { ...quiet, npm: fake.npm });
   assert.equal(second.result, 'skipped');
   assert.deepEqual(Object.keys(fake.registry), ['1.0.2', '1.0.3']);
@@ -157,6 +168,24 @@ test('a manual real version for a hotfix commit: published once, manifest names 
 test('a real version is refused from another branch, and a specific commit must be a full id', () => {
   assert.throws(() => run(env(specDir(), { BRANCH: 'feat/x', REAL_VERSION: 'true' }), { ...quiet, npm: fakeNpm().npm }), /only be published by a run started from master/);
   assert.throws(() => run(env(specDir(), { COMMIT: '608463f1', SPECIFIC_COMMIT: 'true' }), { ...quiet, npm: fakeNpm().npm }), /not a full commit id/);
+});
+
+test('the source of a build is hotfix only for a real version of a specific commit', () => {
+  assert.equal(buildSource({ real: true, realVersion: true, specificCommit: true }), 'hotfix');
+  assert.equal(buildSource({ real: true, realVersion: true, specificCommit: false }), 'default-branch');
+  assert.equal(buildSource({ real: true, realVersion: false, specificCommit: false }), 'default-branch');
+  assert.equal(buildSource({ real: false, realVersion: false, specificCommit: true }), 'commit');
+  assert.equal(buildSource({ real: false, realVersion: false, specificCommit: false }), 'branch');
+});
+
+test('a hotfix dry run moves no tag', () => {
+  const fake = fakeNpm({ '1.0.2': 'other' });
+  const result = run(
+    env(specDir(), { COMMIT: '608463f1aaaabbbbccccddddeeeeffff00001111', SPECIFIC_COMMIT: 'true', REAL_VERSION: 'true', DRY_RUN: 'true' }),
+    { ...quiet, npm: fake.npm },
+  );
+  assert.equal(result.source, 'hotfix');
+  assert.equal(fake.calls.some(call => call.args[0] === 'dist-tag'), false);
 });
 
 test('only spec files are accepted', () => {
@@ -199,6 +228,8 @@ test('first run on the default branch publishes 1.0.0 with only the spec files a
   assert.deepEqual(packed[0].files.map(file => file.path).sort(), ['README.md', 'manifest.json', 'package.json', 'sms.yaml']);
   const manifest = JSON.parse(fs.readFileSync(path.join(publish.cwd, 'manifest.json'), 'utf8'));
   assert.equal(manifest.commit, '4b0db80a11112222333344445555666677778888');
+  assert.equal(manifest.source, 'default-branch');
+  assert.equal(calls.some(call => call.args[0] === 'dist-tag'), false);
   assert.deepEqual(manifest.files, ['sms.yaml']);
 });
 
@@ -233,7 +264,7 @@ test('outputs and the job summary are written', () => {
   const output = path.join(tmp(), 'out');
   const summary = path.join(tmp(), 'summary');
   run(env(specDir(), { GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary }), { npm: fakeNpm().npm, ...quiet });
-  assert.equal(fs.readFileSync(output, 'utf8'), 'result=published\nversion=1.0.0\ntag=latest\n');
+  assert.equal(fs.readFileSync(output, 'utf8'), 'result=published\nversion=1.0.0\ntag=latest\nsource=default-branch\n');
   assert.match(fs.readFileSync(summary, 'utf8'), /Published @jupitermoney\/sms-api-specs@1\.0\.0/);
 });
 
