@@ -18,6 +18,14 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: jm-imported-code/checkout@v4
+      # Plain git, so this workflow needs no checkout action.
+      - name: Check out
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "$REF"
+          git checkout -q FETCH_HEAD
       - name: Run tests
         run: node --test .github/actions/publish-api-specs/publish.test.mjs
