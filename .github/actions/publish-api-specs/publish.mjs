@@ -45,12 +45,20 @@ export function realVersions(versions) {
     .map(parts => parts.join('.'));
 }
 
-/** 1.0.0 for a new package, otherwise the highest real version with its last number raised by one. */
+const MAX_PATCH = 99;
+const MAX_MINOR = 9;
+
+/**
+ * 1.0.0 for a new package, otherwise one step after the highest real version.
+ * The last number runs 0 to 99 and the middle number 0 to 9: 1.0.99 -> 1.1.0, 1.9.99 -> 2.0.0.
+ */
 export function nextRealVersion(versions) {
   const latest = realVersions(versions).pop();
   if (!latest) return '1.0.0';
   const [major, minor, patch] = latest.split('.').map(Number);
-  return `${major}.${minor}.${patch + 1}`;
+  if (patch < MAX_PATCH) return `${major}.${minor}.${patch + 1}`;
+  if (minor < MAX_MINOR) return `${major}.${minor + 1}.0`;
+  return `${major + 1}.0.0`;
 }
 
 /** A branch name made safe for a version: letters, digits and hyphens, at most 40 characters. */

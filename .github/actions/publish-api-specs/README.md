@@ -6,9 +6,10 @@ Publishes a folder of OpenAPI spec files as a versioned private npm package on G
 
 | Build | Version | npm tag |
 | --- | --- | --- |
-| Default branch | Next real version: `1.0.0`, `1.0.1`, ... | `latest` |
+| Default branch | Next real version: `1.0.0`, `1.0.1`, ... `1.0.99`, `1.1.0`, ... `1.9.99`, `2.0.0` | `latest` |
 | Any other branch | `<next real version>-<branch>-<first 8 of commit>`, for example `1.0.5-feat-autopay-4b0db80a` | `branch` |
 
+- Real versions start at `1.0.0`. The last number runs 0 to 99, then the middle number goes up by one; the middle number runs 0 to 9, then the first number goes up by one.
 - The version depends on the branch, not on which workflow ran. A manual run on the default branch gives a real version.
 - On the default branch nothing is published when the latest real version already holds the same files.
 - The same branch commit is never published twice.

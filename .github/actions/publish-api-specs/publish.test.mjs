@@ -80,6 +80,21 @@ test('the first version is 1.0.0 and later ones raise the last number', () => {
   assert.equal(nextRealVersion(['1.4.2', '2.0.0']), '2.0.1');
 });
 
+test('the last number rolls over after 99 and the middle number after 9', () => {
+  assert.equal(nextRealVersion(['1.0.98']), '1.0.99');
+  assert.equal(nextRealVersion(['1.0.99']), '1.1.0');
+  assert.equal(nextRealVersion(['1.1.0']), '1.1.1');
+  assert.equal(nextRealVersion(['1.8.99']), '1.9.0');
+  assert.equal(nextRealVersion(['1.9.98']), '1.9.99');
+  assert.equal(nextRealVersion(['1.9.99']), '2.0.0');
+  assert.equal(nextRealVersion(['1.0.99', '1.0.100-feat-x-4b0db80a']), '1.1.0');
+});
+
+test('a branch build after 1.0.99 is named from 1.1.0', () => {
+  const decision = decideVersion({ versions: ['1.0.99'], branch: 'feat/autopay', defaultBranch: 'main', commit: '4b0db80a1111', hash: 'a' });
+  assert.equal(decision.version, '1.1.0-feat-autopay-4b0db80a');
+});
+
 test('a branch name becomes a safe version part', () => {
   assert.equal(branchSlug('feat/autopay'), 'feat-autopay');
   assert.equal(branchSlug('feature/FP-763_spec.token'), 'feature-FP-763-spec-token');
