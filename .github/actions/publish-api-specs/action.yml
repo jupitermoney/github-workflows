@@ -1,0 +1,59 @@
+name: Publish API specs
+description: Publish a folder of OpenAPI spec files as a versioned private npm package on GitHub Packages
+
+inputs:
+  package-name:
+    description: Package name with scope (e.g. @jupitermoney/gateway-api-specs)
+    required: true
+  spec-dir:
+    description: Folder that holds only the spec files to publish (.yaml, .yml or .json)
+    required: true
+  default-branch:
+    description: Branch whose builds get real versions (1.0.0, 1.0.1, ...). Every other branch gets a branch version.
+    default: ${{ github.event.repository.default_branch }}
+  commit:
+    description: Full id of the commit the spec files were built from, when it is not the latest commit of the run's branch. Such a build gets "<next real version>-commit-<commit>" unless real-version is true.
+    default: ""
+  real-version:
+    description: "true publishes the next real version whatever was built. Only works in a run started from the default branch."
+    default: "false"
+  dry-run:
+    description: Work out the version and build the package, but publish nothing
+    default: "false"
+  token:
+    description: Token that can read and write the package, and read the repository's commits
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: published, skipped or dry-run
+    value: ${{ steps.publish.outputs.result }}
+  version:
+    description: The version that was published, or would be
+    value: ${{ steps.publish.outputs.version }}
+  tag:
+    description: The npm tag used (latest, hotfix or branch)
+    value: ${{ steps.publish.outputs.tag }}
+  source:
+    description: Where the build comes from (default-branch, branch, commit or hotfix)
+    value: ${{ steps.publish.outputs.source }}
+
+runs:
+  using: composite
+  steps:
+    - name: Publish API specs
+      id: publish
+      shell: bash
+      env:
+        PACKAGE_NAME: ${{ inputs.package-name }}
+        SPEC_DIR: ${{ inputs.spec-dir }}
+        DEFAULT_BRANCH: ${{ inputs.default-branch }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        NODE_AUTH_TOKEN: ${{ inputs.token }}
+        BRANCH: ${{ github.head_ref || github.ref_name }}
+        EVENT_NAME: ${{ github.event_name }}
+        COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
+        SPECIFIC_COMMIT: ${{ inputs.commit != '' }}
+        REAL_VERSION: ${{ inputs.real-version }}
+        REPOSITORY: ${{ github.repository }}
+      run: node "$GITHUB_ACTION_PATH/publish.mjs"
