@@ -12,6 +12,7 @@ import {
   listSpecFiles,
   nextRealVersion,
   buildSource,
+  manifestSource,
   publishedVersions,
   realVersions,
   run,
@@ -25,9 +26,14 @@ function specDir(files = { 'sms.yaml': 'openapi: 3.0.1\n' }) {
   return dir;
 }
 
-/** A stand-in for npm: answers "view" and "pack" from a fake registry and records "publish". */
+/**
+ * A stand-in for npm: answers "view" and "pack" from a fake registry and records "publish".
+ * A registry value is the manifest of that version; a plain string is short for a default-branch build with that hash.
+ */
 function fakeNpm(registry = {}) {
   const calls = [];
+  const manifestOf = version =>
+    typeof registry[version] === 'string' ? { hash: registry[version], source: 'default-branch', branch: 'master' } : registry[version];
   const npm = (args, options = {}) => {
     calls.push({ args, cwd: options.cwd });
     if (args[0] === 'view') {
@@ -44,16 +50,15 @@ function fakeNpm(registry = {}) {
       const destination = args[args.indexOf('--pack-destination') + 1];
       const source = tmp();
       fs.mkdirSync(path.join(source, 'package'));
-      fs.writeFileSync(path.join(source, 'package', 'manifest.json'), JSON.stringify({ hash: registry[version] }));
+      fs.writeFileSync(path.join(source, 'package', 'manifest.json'), JSON.stringify(manifestOf(version)));
       execFileSync('tar', ['-czf', path.join(destination, 'pkg.tgz'), '-C', source, 'package']);
       return '';
     }
     if (args[0] === 'publish') {
       const packageJson = JSON.parse(fs.readFileSync(path.join(options.cwd, 'package.json'), 'utf8'));
-      registry[packageJson.version] = JSON.parse(fs.readFileSync(path.join(options.cwd, 'manifest.json'), 'utf8')).hash;
+      if (!args.includes('--dry-run')) registry[packageJson.version] = JSON.parse(fs.readFileSync(path.join(options.cwd, 'manifest.json'), 'utf8'));
       return '';
     }
-    if (args[0] === 'dist-tag') return '';
     throw new Error(`unexpected npm ${args[0]}`);
   };
   return { npm, calls, registry };
@@ -69,7 +74,8 @@ const env = (dir, extra = {}) => ({
   RUNNER_TEMP: tmp(),
   ...extra,
 });
-const quiet = { log: () => {} };
+// Runs never ask GitHub in tests: every commit counts as newer unless a test says otherwise.
+const quiet = { log: () => {}, isAncestor: () => true };
 
 test('real versions ignore branch versions and sort by number', () => {
   assert.deepEqual(realVersions(['1.0.10', '1.0.2', '1.0.11-feat-x-4b0db80a', '1.0.9']), ['1.0.2', '1.0.9', '1.0.10']);
@@ -107,12 +113,12 @@ test('a branch name becomes a safe version part', () => {
 });
 
 test('the default branch gets the next real version under latest', () => {
-  const decision = decideVersion({ versions: ['1.0.0'], branch: 'main', defaultBranch: 'main', commit: 'abcdef0123', hash: 'b', latestHash: 'a' });
+  const decision = decideVersion({ versions: ['1.0.0'], branch: 'main', defaultBranch: 'main', commit: 'abcdef0123', hash: 'b', previous: { version: '1.0.0', hash: 'a' } });
   assert.deepEqual(decision, { publish: true, version: '1.0.1', tag: 'latest' });
 });
 
 test('the default branch publishes nothing when the latest real version holds the same files', () => {
-  const decision = decideVersion({ versions: ['1.0.0', '1.0.1'], branch: 'main', defaultBranch: 'main', commit: 'abcdef0123', hash: 'a', latestHash: 'a' });
+  const decision = decideVersion({ versions: ['1.0.0', '1.0.1'], branch: 'main', defaultBranch: 'main', commit: 'abcdef0123', hash: 'a', previous: { version: '1.0.1', hash: 'a' } });
   assert.equal(decision.publish, false);
   assert.equal(decision.version, '1.0.1');
 });
@@ -137,9 +143,9 @@ test('a specific commit gets a commit version, even in a run started from the de
   assert.deepEqual(decision, { publish: true, version: '1.0.3-commit-608463f1', tag: 'branch' });
 });
 
-test('a specific commit with real version set gets the next real version under latest', () => {
-  const decision = decideVersion({ versions: ['1.0.2'], branch: 'master', defaultBranch: 'master', commit: '608463f1aaaa', hash: 'b', latestHash: 'a', specificCommit: true, realVersion: true });
-  assert.deepEqual(decision, { publish: true, version: '1.0.3', tag: 'latest' });
+test('a specific commit with real version set gets the next real version under hotfix, never latest', () => {
+  const decision = decideVersion({ versions: ['1.0.2'], branch: 'master', defaultBranch: 'master', commit: '608463f1aaaa', hash: 'b', specificCommit: true, realVersion: true });
+  assert.deepEqual(decision, { publish: true, version: '1.0.3', tag: 'hotfix' });
 });
 
 test('a manual real version for a hotfix commit: published once, manifest names the commit and no branch', () => {
@@ -148,18 +154,15 @@ test('a manual real version for a hotfix commit: published once, manifest names 
   const runEnv = env(specDir(), hotfix);
   const first = run(runEnv, { ...quiet, npm: fake.npm });
   assert.equal(first.version, '1.0.3');
-  assert.equal(first.tag, 'latest');
+  assert.equal(first.tag, 'hotfix');
   const publish = fake.calls.find(call => call.args[0] === 'publish');
+  assert.deepEqual(publish.args, ['publish', '--tag', 'hotfix']);
   const manifest = JSON.parse(fs.readFileSync(path.join(publish.cwd, 'manifest.json'), 'utf8'));
   assert.equal(manifest.commit, hotfix.COMMIT);
   assert.equal(manifest.branch, null);
   assert.equal(manifest.source, 'hotfix');
   assert.equal(first.source, 'hotfix');
   assert.match(fs.readFileSync(path.join(publish.cwd, 'README.md'), 'utf8'), /Hotfix build/);
-  assert.deepEqual(
-    fake.calls.filter(call => call.args[0] === 'dist-tag').map(call => call.args),
-    [['dist-tag', 'add', '@jupitermoney/sms-api-specs@1.0.3', 'hotfix']],
-  );
   const second = run({ ...runEnv, RUNNER_TEMP: tmp() }, { ...quiet, npm: fake.npm });
   assert.equal(second.result, 'skipped');
   assert.deepEqual(Object.keys(fake.registry), ['1.0.2', '1.0.3']);
@@ -178,18 +181,19 @@ test('the source of a build is hotfix only for a real version of a specific comm
   assert.equal(buildSource({ real: false, realVersion: false, specificCommit: false }), 'branch');
 });
 
-test('a hotfix dry run moves no tag', () => {
+test('a hotfix dry run publishes nothing', () => {
   const fake = fakeNpm({ '1.0.2': 'other' });
   const result = run(
     env(specDir(), { COMMIT: '608463f1aaaabbbbccccddddeeeeffff00001111', SPECIFIC_COMMIT: 'true', REAL_VERSION: 'true', DRY_RUN: 'true' }),
     { ...quiet, npm: fake.npm },
   );
   assert.equal(result.source, 'hotfix');
-  assert.equal(fake.calls.some(call => call.args[0] === 'dist-tag'), false);
+  assert.deepEqual(fake.calls.find(call => call.args[0] === 'publish').args, ['publish', '--tag', 'hotfix', '--dry-run']);
+  assert.deepEqual(Object.keys(fake.registry), ['1.0.2']);
 });
 
 test('only spec files are accepted', () => {
-  assert.deepEqual(listSpecFiles(specDir({ 'b.yaml': 'x', 'a.json': '{}' })), ['a.json', 'b.yaml']);
+  assert.deepEqual(listSpecFiles(specDir({ 'b.yaml': 'openapi: 3.0.1\n', 'a.json': '{"openapi":"3.0.1"}' })), ['a.json', 'b.yaml']);
   assert.throws(() => listSpecFiles(specDir({ 'notes.txt': 'x' })), /not a spec file/);
   assert.throws(() => listSpecFiles(specDir({ 'package.json': '{}' })), /not a spec file/);
   assert.throws(() => listSpecFiles(specDir({ '.env': 'x' })), /not a spec file/);
@@ -197,12 +201,120 @@ test('only spec files are accepted', () => {
   assert.throws(() => listSpecFiles(tmp()), /No spec files/);
 });
 
+test('a file that is not an OpenAPI document is refused', () => {
+  const refused = files => assert.throws(() => listSpecFiles(specDir(files)), /is not an OpenAPI document/);
+  refused({ 'a.yaml': '<html>403 ERROR</html>' });
+  refused({ 'a.yaml': 'info:\n  openapi: nested, not top-level\n' });
+  refused({ 'a.json': '{"openapi":"3.0.1","paths":{' });
+  refused({ 'a.json': '{"paths":{}}' });
+  refused({ 'a.json': '[]' });
+  refused({ 'a.yaml': '{"paths":{}}' });
+  assert.deepEqual(
+    listSpecFiles(specDir({ 'a.yaml': '# comment\ninfo: {}\nopenapi: 3.0.1\n', 'b.yml': '"swagger": "2.0"\n', 'c.yaml': '{"openapi":"3.0.1"}', 'd.json': '{"swagger":"2.0"}' })),
+    ['a.yaml', 'b.yml', 'c.yaml', 'd.json'],
+  );
+});
+
+test('an unchanged default branch publishes nothing after a hotfix in between', () => {
+  const fake = fakeNpm();
+  run(env(specDir(), { COMMIT: 'a'.repeat(40) }), { ...quiet, npm: fake.npm });
+  const hotfix = run(
+    env(specDir({ 'sms.yaml': 'openapi: 3.0.0\n' }), { COMMIT: 'b'.repeat(40), SPECIFIC_COMMIT: 'true', REAL_VERSION: 'true' }),
+    { ...quiet, npm: fake.npm },
+  );
+  assert.equal(hotfix.version, '1.0.1');
+  const again = run(env(specDir(), { COMMIT: 'c'.repeat(40) }), { ...quiet, npm: fake.npm });
+  assert.equal(again.result, 'skipped');
+  assert.match(again.reason, /1\.0\.0 already holds these spec files/);
+  const changed = run(env(specDir({ 'sms.yaml': 'openapi: 3.1.0\n' }), { COMMIT: 'c'.repeat(40) }), { ...quiet, npm: fake.npm });
+  assert.equal(changed.version, '1.0.2');
+  assert.equal(changed.tag, 'latest');
+  assert.deepEqual(Object.keys(fake.registry), ['1.0.0', '1.0.1', '1.0.2']);
+});
+
+test('a hotfix is compared with the last hotfix, not with the default branch', () => {
+  const fake = fakeNpm({ '1.0.0': 'other' });
+  const hotfixEnv = { COMMIT: 'b'.repeat(40), SPECIFIC_COMMIT: 'true', REAL_VERSION: 'true' };
+  assert.equal(run(env(specDir(), hotfixEnv), { ...quiet, npm: fake.npm }).version, '1.0.1');
+  run(env(specDir({ 'sms.yaml': 'openapi: 3.1.0\n' })), { ...quiet, npm: fake.npm });
+  const again = run(env(specDir(), hotfixEnv), { ...quiet, npm: fake.npm });
+  assert.equal(again.result, 'skipped');
+  assert.match(again.reason, /1\.0\.1 already holds/);
+});
+
+test('a real version published before the source was recorded counts as a hotfix when it has no branch', () => {
+  assert.equal(manifestSource({ branch: null, commit: 'x' }), 'hotfix');
+  assert.equal(manifestSource({ branch: 'master' }), 'default-branch');
+  assert.equal(manifestSource({ branch: null, source: 'default-branch' }), 'default-branch');
+  // gateway-api-specs 1.0.0 is such a version: the first master build must still publish.
+  const fake = fakeNpm({ '1.0.0': { hash: 'prod', branch: null, commit: '6'.repeat(40) } });
+  const result = run(env(specDir()), { ...quiet, npm: fake.npm });
+  assert.equal(result.version, '1.0.1');
+  assert.equal(result.tag, 'latest');
+});
+
+test('a run for a commit older than the last default-branch version publishes nothing', () => {
+  const newer = 'b'.repeat(40);
+  const older = 'a'.repeat(40);
+  const fake = fakeNpm({ '1.0.6': { hash: 'B', source: 'default-branch', branch: 'master', commit: newer } });
+  const asked = [];
+  const isAncestor = (base, head) => {
+    asked.push([base, head]);
+    return false;
+  };
+  const rerun = run(env(specDir(), { COMMIT: older }), { log: () => {}, npm: fake.npm, isAncestor });
+  assert.equal(rerun.result, 'skipped');
+  assert.match(rerun.reason, /run for an older commit/);
+  assert.deepEqual(asked, [[newer, older]]);
+  assert.deepEqual(Object.keys(fake.registry), ['1.0.6']);
+  const forward = run(env(specDir(), { COMMIT: older }), { log: () => {}, npm: fake.npm, isAncestor: () => true });
+  assert.equal(forward.version, '1.0.7');
+});
+
+test('the commit order is not asked for a hotfix, a branch build or the same commit', () => {
+  const never = () => {
+    throw new Error('asked');
+  };
+  const commit = 'b'.repeat(40);
+  const registry = () => fakeNpm({ '1.0.6': { hash: 'B', source: 'default-branch', branch: 'master', commit } });
+  run(env(specDir(), { COMMIT: 'a'.repeat(40), SPECIFIC_COMMIT: 'true', REAL_VERSION: 'true' }), { log: () => {}, npm: registry().npm, isAncestor: never });
+  run(env(specDir(), { BRANCH: 'feat/x' }), { log: () => {}, npm: registry().npm, isAncestor: never });
+  assert.equal(run(env(specDir(), { COMMIT: commit }), { log: () => {}, npm: registry().npm, isAncestor: never }).version, '1.0.7');
+});
+
+test('a branch commit is not published again after a real version moved the number', () => {
+  const versions = ['1.0.0', '1.0.1-feat-autopay-4b0db80a', '1.0.1'];
+  const decision = decideVersion({ versions, branch: 'feat/autopay', defaultBranch: 'main', commit: '4b0db80a1111', hash: 'a' });
+  assert.deepEqual(decision, { publish: false, version: '1.0.1-feat-autopay-4b0db80a', tag: 'branch', reason: '1.0.1-feat-autopay-4b0db80a is already published' });
+  // Another branch that ends the same way is a different build.
+  const other = decideVersion({ versions: ['1.0.0', '1.0.1-my-feat-autopay-4b0db80a'], branch: 'feat/autopay', defaultBranch: 'main', commit: '4b0db80a1111', hash: 'a' });
+  assert.equal(other.publish, true);
+});
+
+test('a pull request is never a default-branch build, whatever its branch is called', () => {
+  const fake = fakeNpm({ '1.0.0': 'other' });
+  const result = run(env(specDir(), { EVENT_NAME: 'pull_request' }), { ...quiet, npm: fake.npm });
+  assert.equal(result.version, '1.0.1-master-4b0db80a');
+  assert.equal(result.tag, 'branch');
+  assert.equal(result.source, 'branch');
+  assert.throws(
+    () => run(env(specDir(), { EVENT_NAME: 'pull_request', REAL_VERSION: 'true' }), { ...quiet, npm: fakeNpm().npm }),
+    /not from a pull request/,
+  );
+});
+
+test('a package with no readable version says so', () => {
+  const lines = [];
+  run(env(specDir(), { DRY_RUN: 'true' }), { ...quiet, log: line => lines.push(line), npm: fakeNpm().npm });
+  assert.match(lines[0], /new package, or the token cannot read it/);
+});
+
 test('the hash changes with content and with a rename', () => {
-  const a = specDir({ 'sms.yaml': 'one' });
-  const b = specDir({ 'sms.yaml': 'two' });
-  const c = specDir({ 'other.yaml': 'one' });
+  const a = specDir({ 'sms.yaml': 'openapi: 3.0.1\n' });
+  const b = specDir({ 'sms.yaml': 'openapi: 3.0.2\n' });
+  const c = specDir({ 'other.yaml': 'openapi: 3.0.1\n' });
   const hash = dir => hashSpecFiles(dir, listSpecFiles(dir));
-  assert.equal(hash(a), hash(specDir({ 'sms.yaml': 'one' })));
+  assert.equal(hash(a), hash(specDir({ 'sms.yaml': 'openapi: 3.0.1\n' })));
   assert.notEqual(hash(a), hash(b));
   assert.notEqual(hash(a), hash(c));
 });
@@ -229,7 +341,6 @@ test('first run on the default branch publishes 1.0.0 with only the spec files a
   const manifest = JSON.parse(fs.readFileSync(path.join(publish.cwd, 'manifest.json'), 'utf8'));
   assert.equal(manifest.commit, '4b0db80a11112222333344445555666677778888');
   assert.equal(manifest.source, 'default-branch');
-  assert.equal(calls.some(call => call.args[0] === 'dist-tag'), false);
   assert.deepEqual(manifest.files, ['sms.yaml']);
 });
 

@@ -21,8 +21,30 @@ export function listSpecFiles(dir) {
       throw new Error(`${entry.name} is not a spec file. ${dir} may hold only .yaml, .yml or .json files.`);
     }
     if (fs.statSync(path.join(dir, entry.name)).size === 0) throw new Error(`${entry.name} is empty`);
+    assertOpenApi(dir, entry.name);
   }
   return entries.map(entry => entry.name).sort();
+}
+
+/**
+ * Throws unless the file is an OpenAPI document, so an error page or a broken download is never published.
+ * JSON must parse; YAML is only checked for a top-level "openapi" or "swagger" key (there is no YAML parser here).
+ */
+export function assertOpenApi(dir, name) {
+  const text = fs.readFileSync(path.join(dir, name), 'utf8');
+  const invalid = why => new Error(`${name} is not an OpenAPI document: ${why}`);
+  const noVersionKey = 'it has no top-level "openapi" or "swagger"';
+  if (name.endsWith('.json') || text.trimStart().startsWith('{')) {
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      throw invalid(`it does not parse as JSON (${error.message})`);
+    }
+    if (!parsed || typeof parsed !== 'object' || !(parsed.openapi || parsed.swagger)) throw invalid(noVersionKey);
+    return;
+  }
+  if (!/^["']?(openapi|swagger)["']?\s*:/m.test(text)) throw invalid(noVersionKey);
 }
 
 /** One hash over every file name and its bytes, so a rename or an edit both change it. */
@@ -68,30 +90,54 @@ export function branchSlug(branch) {
   return slug;
 }
 
+export const HOTFIX = 'hotfix';
+
 /**
  * Decides what to publish.
- * Real version (the next x.y.z under "latest", or nothing if the latest real version holds the same files):
- * a default-branch build of its own latest commit, or any build with realVersion set.
- * Otherwise a branch version under "branch", or nothing if that version exists:
+ *
+ * Real version (the next x.y.z): a default-branch build of its own latest commit, under "latest", or a build with
+ * realVersion set. A real version for one specific commit is a hotfix and goes under "hotfix", so "latest" always
+ * names a default-branch build. `previous` is the newest real version from the same source ({ version, hash, commit }):
+ * nothing is published when it holds the same files, or when a default-branch build is older than it (a re-run).
+ *
+ * Otherwise a branch version under "branch", or nothing if that branch commit is already published:
  * "<next real version>-<branch>-<commit>", or "<next real version>-commit-<commit>" for a specific commit.
+ * A pull request never counts as a default-branch build, whatever its branch is called.
  */
-export function decideVersion({ versions, branch, defaultBranch, commit, hash, latestHash, realVersion = false, specificCommit = false }) {
+export function decideVersion({
+  versions,
+  branch,
+  defaultBranch,
+  commit,
+  hash,
+  previous,
+  realVersion = false,
+  specificCommit = false,
+  pullRequest = false,
+  isAncestor = () => true,
+}) {
   const next = nextRealVersion(versions);
-  if (realVersion || (branch === defaultBranch && !specificCommit)) {
-    const latest = realVersions(versions).pop();
-    if (latest && latestHash === hash) {
-      return { publish: false, version: latest, tag: 'latest', reason: `${latest} already holds these spec files` };
+  const onDefaultBranch = branch === defaultBranch && !pullRequest;
+  if (realVersion || (onDefaultBranch && !specificCommit)) {
+    const hotfix = realVersion && specificCommit;
+    const tag = hotfix ? HOTFIX : 'latest';
+    if (previous && previous.hash === hash) {
+      return { publish: false, version: previous.version, tag, reason: `${previous.version} already holds these spec files` };
     }
-    return { publish: true, version: next, tag: 'latest' };
+    if (!hotfix && previous?.commit && previous.commit !== commit && !isAncestor(previous.commit, commit)) {
+      const reason = `${previous.version} was built from ${previous.commit.slice(0, 8)}, which is not part of ${commit.slice(0, 8)}. This is a run for an older commit.`;
+      return { publish: false, version: previous.version, tag, reason };
+    }
+    return { publish: true, version: next, tag };
   }
-  const version = `${next}-${specificCommit ? 'commit' : branchSlug(branch)}-${commit.slice(0, 8)}`;
-  if (versions.includes(version)) {
-    return { publish: false, version, tag: 'branch', reason: `${version} is already published` };
+  const suffix = `${specificCommit ? 'commit' : branchSlug(branch)}-${commit.slice(0, 8)}`;
+  // The number in front changes when a real version lands in between, so match on the branch and commit part.
+  const existing = versions.find(version => /^\d+\.\d+\.\d+-(.+)$/.exec(version)?.[1] === suffix);
+  if (existing) {
+    return { publish: false, version: existing, tag: 'branch', reason: `${existing} is already published` };
   }
-  return { publish: true, version, tag: 'branch' };
+  return { publish: true, version: `${next}-${suffix}`, tag: 'branch' };
 }
-
-export const HOTFIX = 'hotfix';
 
 /**
  * Where a build comes from, recorded in manifest.json:
@@ -147,16 +193,68 @@ export function publishedVersions(npm, name) {
   }
 }
 
-/** The spec hash stored in the manifest of a published version. */
-export function publishedHash(npm, name, version, workDir) {
-  const dir = fs.mkdtempSync(path.join(workDir, 'latest-'));
+/** The manifest of a published version. */
+export function publishedManifest(npm, name, version, workDir) {
+  const dir = fs.mkdtempSync(path.join(workDir, 'published-'));
   npm(['pack', `${name}@${version}`, '--pack-destination', dir]);
   const tarball = fs.readdirSync(dir).find(file => file.endsWith('.tgz'));
   execFileSync('tar', ['-xzf', path.join(dir, tarball), '-C', dir, 'package/manifest.json']);
-  return JSON.parse(fs.readFileSync(path.join(dir, 'package', 'manifest.json'), 'utf8')).hash;
+  return JSON.parse(fs.readFileSync(path.join(dir, 'package', 'manifest.json'), 'utf8'));
 }
 
-export function run(env, { log = console.log, npm: injectedNpm } = {}) {
+/** Source of a published real version. Before "source" was recorded, a real version with no branch was a hotfix. */
+export function manifestSource(manifest) {
+  return manifest.source || (manifest.branch ? 'default-branch' : HOTFIX);
+}
+
+const LOOKBACK = 20;
+
+/**
+ * The newest real version published from the given source, as { version, hash, commit }.
+ * Default-branch and hotfix builds are compared only with their own line, so a hotfix in between
+ * does not make an unchanged default branch publish again, and the other way round.
+ */
+export function previousOfSource(npm, name, versions, source, workDir) {
+  for (const version of realVersions(versions).reverse().slice(0, LOOKBACK)) {
+    const manifest = publishedManifest(npm, name, version, workDir);
+    if (manifestSource(manifest) === source) return { version, hash: manifest.hash, commit: manifest.commit };
+  }
+  return undefined;
+}
+
+const COMPARE_SCRIPT = `
+const response = await fetch(process.env.COMPARE_URL, {
+  headers: { authorization: 'Bearer ' + process.env.COMPARE_TOKEN, accept: 'application/vnd.github+json' },
+});
+if (!response.ok) {
+  console.error('HTTP ' + response.status);
+  process.exit(1);
+}
+console.log((await response.json()).status);
+`;
+
+/**
+ * Returns isAncestor(base, head): true when base is head or one of its ancestors.
+ * Asked from the GitHub API, since the checkout of a workflow is usually shallow. The token needs "contents: read".
+ */
+export function githubIsAncestor(env) {
+  return (base, head) => {
+    const url = `${env.GITHUB_API_URL || 'https://api.github.com'}/repos/${env.REPOSITORY}/compare/${base}...${head}?per_page=1`;
+    try {
+      const status = execFileSync(process.execPath, ['--input-type=module', '-e', COMPARE_SCRIPT], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, COMPARE_URL: url, COMPARE_TOKEN: env.NODE_AUTH_TOKEN || '' },
+      }).trim();
+      return status === 'ahead' || status === 'identical';
+    } catch (error) {
+      const output = `${error.stderr || ''}`.trim() || error.message;
+      throw new Error(`Could not check that ${base.slice(0, 8)} is part of ${head.slice(0, 8)} (${output}). Nothing was published.`);
+    }
+  };
+}
+
+export function run(env, { log = console.log, npm: injectedNpm, isAncestor = githubIsAncestor(env) } = {}) {
   const required = ['PACKAGE_NAME', 'SPEC_DIR', 'DEFAULT_BRANCH', 'BRANCH', 'COMMIT', 'REPOSITORY'];
   for (const key of required) if (!env[key]) throw new Error(`${key} is not set`);
   const name = env.PACKAGE_NAME;
@@ -165,13 +263,17 @@ export function run(env, { log = console.log, npm: injectedNpm } = {}) {
   const dryRun = env.DRY_RUN === 'true';
   const specificCommit = env.SPECIFIC_COMMIT === 'true';
   const realVersion = env.REAL_VERSION === 'true';
-  const onDefaultBranch = env.BRANCH === env.DEFAULT_BRANCH;
+  // A pull request is never a default-branch build, even from a branch (or fork branch) with the same name.
+  const pullRequest = (env.EVENT_NAME || '').startsWith('pull_request');
+  const onDefaultBranch = env.BRANCH === env.DEFAULT_BRANCH && !pullRequest;
   if (specificCommit && !/^[0-9a-f]{40}$/.test(env.COMMIT)) {
     throw new Error(`"${env.COMMIT}" is not a full commit id (40 characters)`);
   }
   // Real versions are counted per run group of the default branch; a run from another branch could take the same number.
   if (realVersion && !onDefaultBranch) {
-    throw new Error(`A real version can only be published by a run started from ${env.DEFAULT_BRANCH}, not from ${env.BRANCH}`);
+    throw new Error(
+      `A real version can only be published by a run started from ${env.DEFAULT_BRANCH}, not from ${pullRequest ? 'a pull request' : env.BRANCH}`,
+    );
   }
   const real = realVersion || (onDefaultBranch && !specificCommit);
   const source = buildSource({ real, realVersion, specificCommit });
@@ -185,17 +287,19 @@ export function run(env, { log = console.log, npm: injectedNpm } = {}) {
   const files = listSpecFiles(env.SPEC_DIR);
   const hash = hashSpecFiles(env.SPEC_DIR, files);
   const versions = publishedVersions(npm, name);
-  const latest = realVersions(versions).pop();
-  const latestHash = real && latest ? publishedHash(npm, name, latest, workDir) : undefined;
+  if (versions.length === 0) log(`No published version of ${name} found: it is a new package, or the token cannot read it.`);
+  const previous = real ? previousOfSource(npm, name, versions, source, workDir) : undefined;
   const decision = decideVersion({
     versions,
     branch: env.BRANCH,
     defaultBranch: env.DEFAULT_BRANCH,
     commit: env.COMMIT,
     hash,
-    latestHash,
+    previous,
     realVersion,
     specificCommit,
+    pullRequest,
+    isAncestor,
   });
 
   let result = 'skipped';
@@ -215,12 +319,10 @@ export function run(env, { log = console.log, npm: injectedNpm } = {}) {
       source,
     });
     npm(['publish', '--tag', decision.tag, ...(dryRun ? ['--dry-run'] : [])], { cwd: outDir });
-    // A hotfix also moves the "hotfix" tag, so the package page and `npm view` show which version it is.
-    if (source === HOTFIX && !dryRun) npm(['dist-tag', 'add', `${name}@${decision.version}`, HOTFIX]);
     result = dryRun ? 'dry-run' : 'published';
   }
 
-  const tags = source === HOTFIX ? `tags ${decision.tag} and ${HOTFIX}, hotfix build` : `tag ${decision.tag}`;
+  const tags = source === HOTFIX ? `tag ${decision.tag}, hotfix build` : `tag ${decision.tag}`;
   const line =
     result === 'published'
       ? `Published ${name}@${decision.version} (${tags})`

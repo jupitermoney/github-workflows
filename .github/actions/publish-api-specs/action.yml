@@ -21,7 +21,7 @@ inputs:
     description: Work out the version and build the package, but publish nothing
     default: "false"
   token:
-    description: Token that can read and write the package
+    description: Token that can read and write the package, and read the repository's commits
     default: ${{ github.token }}
 
 outputs:
@@ -32,7 +32,7 @@ outputs:
     description: The version that was published, or would be
     value: ${{ steps.publish.outputs.version }}
   tag:
-    description: The npm tag used (latest or branch)
+    description: The npm tag used (latest, hotfix or branch)
     value: ${{ steps.publish.outputs.tag }}
   source:
     description: Where the build comes from (default-branch, branch, commit or hotfix)
@@ -51,6 +51,7 @@ runs:
         DRY_RUN: ${{ inputs.dry-run }}
         NODE_AUTH_TOKEN: ${{ inputs.token }}
         BRANCH: ${{ github.head_ref || github.ref_name }}
+        EVENT_NAME: ${{ github.event_name }}
         COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
         SPECIFIC_COMMIT: ${{ inputs.commit != '' }}
         REAL_VERSION: ${{ inputs.real-version }}

@@ -10,6 +10,7 @@ on:
       - main
     paths:
       - ".github/actions/publish-api-specs/**"
+      - ".github/workflows/publish-api-specs-test.yml"
 
 permissions:
   contents: read
